@@ -15,9 +15,14 @@ interface Props {
   schema?: Record<string, unknown> | Record<string, unknown>[];
 }
 
+// The site's own description: the default for pages that set none, and always
+// the WebSite entity's, which describes the site, not the page it sits on.
+const SITE_DESCRIPTION =
+  'iOS engineer in Berlin who takes iPhone products from nothing to shipped, in any domain — maker of ZumNum and Veil.';
+
 const {
   title = 'Reza Bina — iPhone apps, built and shipped',
-  description = 'iOS engineer in Berlin who takes iPhone products from nothing to shipped, in any domain — maker of ZumNum and Veil.',
+  description = SITE_DESCRIPTION,
   ogSlug = 'home',
   article,
   schema,
@@ -58,7 +63,7 @@ const jsonLd = {
       '@id': new URL('/#website', Astro.site).href,
       url: Astro.site?.href,
       name: 'Reza Bina',
-      description,
+      description: SITE_DESCRIPTION,
       publisher: { '@id': PERSON_ID },
       inLanguage: 'en',
     },
