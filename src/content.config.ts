@@ -6,6 +6,9 @@ const blog = defineCollection({
   schema: z.object({
     title: z.string(),
     description: z.string(),
+    // One short line shown under the title in the homepage writing rows.
+    // Optional: the homepage falls back to the description.
+    subtitle: z.string().optional(),
     pubDate: z.coerce.date(),
     // Set when a post is materially revised, so search engines and the meta
     // line can show freshness. Optional: unset means "never updated".

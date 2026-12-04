@@ -357,10 +357,11 @@ strings are `~/Developer/Documents/reza-bina.com/3-REFERENCE/Site-copy.md`. Load
 - **Tagline** is `iphone apps, built and shipped · berlin`; the homepage `about` block is
   the now/before lines in `Site-copy.md` (employers named: Goodnotes, SnappBox, Ronaker,
   1stDibs, Babbel — decision 0007, facts confirmed 2026-09-09).
-- **Homepage `writing` rows are an explicit, maintained selection** (decision 0008), not
-  the newest three: the featured slugs + subtitles are the `FEATURED` array in
-  `index.astro`. This is the one homepage list that is *not* purely date-derived — a
-  missing slug throws at build. Date and title still come from the collection.
+- **Homepage `writing` rows are the three newest published posts** (decision 0012, Reza's
+  rule 2026-12-04, superseding the hand-picked list of 0008): a new post appears on the
+  homepage on publish with no second edit. The line under each title is the post's
+  optional `subtitle` frontmatter field (one short line), falling back to `description`;
+  give every new post a `subtitle`.
 - **A single closing line** sits between `about` and the footer (decision 0005) — an
   invitation, not a "hire me" panel. No new pages, no availability statement.
 - Only **Veil and ZumNum** are listed; DailySort and FocusInc are deprecated (decision

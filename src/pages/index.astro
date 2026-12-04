@@ -13,31 +13,13 @@ const posts = (await getCollection('blog'))
 
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 
-// The three featured posts are a deliberate, maintained choice (decision 0008):
-// they span on-device ML, architecture and Swift so the homepage shows range,
-// not one preoccupation. Selection and subtitle are explicit; the date and
-// title still come from the collection, so those can't rot — and a missing
-// slug fails the build loudly rather than silently dropping a row.
-const FEATURED: { id: string; subtitle: string }[] = [
-  {
-    id: 'how-veil-redacts-a-document-on-device',
-    subtitle: 'The whole Veil pipeline, stage by stage, framework by framework',
-  },
-  {
-    id: 'the-state-machine-that-runs-both-my-apps',
-    subtitle: 'One pattern I reuse across every app I ship, and where it stops working',
-  },
-  {
-    id: 'the-state-machine-i-didnt-know-i-had',
-    subtitle: "A migration on a shipping app, and what I'd do differently",
-  },
-];
-
-const featured = FEATURED.map(({ id, subtitle }) => {
-  const post = posts.find((p) => p.id === id);
-  if (!post) throw new Error(`Featured post not found in the blog collection: ${id}`);
-  return { post, subtitle };
-});
+// The homepage shows the three newest posts (decision 0012, superseding 0008),
+// so a new post appears here on publish with no second edit. The line under
+// each title is the post's own `subtitle`, falling back to its description.
+const latest = posts.slice(0, 3).map((post) => ({
+  post,
+  subtitle: post.data.subtitle ?? post.data.description,
+}));
 ---
 
 <Base>
@@ -68,7 +50,7 @@ const featured = FEATURED.map(({ id, subtitle }) => {
            and stay off the homepage. Capped at three so the homepage never
            becomes a wall as the archive grows. -->
       {
-        featured.map(({ post, subtitle }) => (
+        latest.map(({ post, subtitle }) => (
           <Row
             date={iso(post.data.pubDate)}
             name={post.data.title}
