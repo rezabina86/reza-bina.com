@@ -416,6 +416,20 @@ Two optional `CaseStudy` fields, rendered by `CaseStudyPage.astro`. Load-bearing
   URLs keep resolving. Mixed aspect ratios in the contact sheet sit on `align-items: start`,
   with the shorter Duo outer-screen shot last.
 
+### Diagrams and code in posts (2026-12-10)
+Reza rejected an ASCII-art diagram in a post as unreadable. Load-bearing:
+- **No ASCII-art diagrams.** A pipeline or flow is a real `<ol class="flow">` in the MDX
+  (`<li><strong>Step</strong><span>What it does</span></li>`), styled in `Prose.astro`: mono
+  14/1.7, a number per step and one 1px `--rule-strong` spine. It reflows at every width,
+  uses only tokens (both themes), and reads as a list to a screen reader. No SVG or image
+  diagrams unless a flow cannot say it.
+- **Code blocks never wrap** (`shikiConfig.wrap: false` in `astro.config.mjs`). Wrapping
+  destroyed indentation on phones; a long line scrolls inside its own block (Shiki's `<pre>`
+  has `tabindex="0"`), like a wide table. Keep snippet lines ≤ ~74 characters so they fit
+  the 46rem frame on desktop without scrolling.
+- **Snippets are real excerpts** from the project's source, trimmed (doc comments, access
+  modifiers) and re-wrapped, never rewritten; the post says so. Lead in, explain after.
+
 ### SEO / discoverability conventions
 The site's structured data is a JSON-LD `@graph` (`Base.astro`): always Person + WebSite, plus
 per-page schema passed via the `schema` prop, which takes **one object or an array**. Posts pass

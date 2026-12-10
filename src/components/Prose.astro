@@ -183,6 +183,57 @@
     vertical-align: top;
   }
 
+  /* Flow — a pipeline drawn as a real numbered list on one hairline spine,
+     in place of ASCII diagrams: those wrap under Shiki's `wrap: true` and
+     read as noise to screen readers. Text reflows at every width and every
+     colour is a token, so it works in both themes with no SVG. Markup:
+     <ol class="flow"><li><strong>Step</strong><span>What it does</span></li> */
+  .prose .flow {
+    list-style: none;
+    padding-left: 0;
+    margin-block: 24px;
+    font-family: var(--font-mono);
+    font-size: 14px;
+    line-height: 1.7;
+    font-variant-numeric: tabular-nums;
+    counter-reset: flow;
+  }
+
+  .prose .flow li {
+    position: relative;
+    margin: 0;
+    padding: 0 0 12px 32px;
+    counter-increment: flow;
+  }
+
+  .prose .flow li::before {
+    content: counter(flow);
+    position: absolute;
+    left: 0;
+    width: 16px;
+    text-align: center;
+    color: var(--ink-2);
+  }
+
+  /* The spine: a 1px rule from each step's number down to the next one. */
+  .prose .flow li:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    left: 8px;
+    top: calc(1.7em + 4px);
+    bottom: 4px;
+    border-left: 1px solid var(--rule-strong);
+  }
+
+  .prose .flow strong {
+    display: block;
+  }
+
+  .prose .flow span {
+    display: block;
+    color: var(--ink-2);
+  }
+
   /* Wide content scrolls in place; the page never scrolls sideways. */
   .prose .table-scroll {
     overflow-x: auto;
