@@ -1,109 +1,148 @@
 ---
-title: "Six ways to give an on-device AI model a business's facts, measured"
-description: "I measured six ways to give a small iPhone-run model a business's facts: a saved prompt cache won, and training the facts into the model lost"
-subtitle: "Six approaches, one benchmark, and why a saved prompt cache won"
+title: "Giving a small iPhone model the user's own data, measured"
+description: "How a 2.6B model limited to 2,048 tokens can use a person's contacts, calendar and notes on the iPhone: a per-turn context feeder worked, and training the data into the model on the phone could not keep up"
+subtitle: "Why a per-turn context feeder beat training on the phone"
 pubDate: 2026-12-04
+updated: 2026-12-10
 draft: false
-tags: ["on-device ml", "mlx", "benchmarking"]
+tags: ["on-device ml", "mlx", "lora", "benchmarking"]
 ---
 
-Picture a small dental practice with its own iPhone app. It wants an assistant in that app that answers the questions the front desk hears all day: "When do you open on Monday?", "How much is a filling?". The wish list is short, and every item on it is strict:
+The app this work is for has an assistant that answers the user's phone calls and a chatbot they can talk to. Both need the user's own data: their contacts, their calendar, and the things they mention while using the app. All of it has to stay on the phone. There is no server and no iCloud, so anything that gets built, searched or trained runs on the iPhone itself.
 
-- It runs entirely on the phone, so it works offline and no patient's question leaves the device.
-- It answers from the practice's own facts, not from whatever the model half-remembers from the internet.
-- It starts answering quickly.
-- It says "I don't have that information." instead of making something up.
-- It is cheap to update when a price or an opening time changes.
+The model is fixed too: 2.6 billion parameters, with room for about 2,048 tokens at once. A token is a piece of a word, the unit a model reads in. That limit covers everything in one answer: the instructions, the user's data, the conversation, the question and the room left for the reply.
 
-The hard part is the model. Anything small enough to run on a phone knows a lot about the world in general and nothing about this practice. The model I used, Qwen3-1.7B, is about a 0.9 GB download. I asked it my 65 test questions with no help at all, and it got 3% of them right and invented an answer for 31%: a wrong price, a wrong time, stated with full confidence. So the knowledge has to come from somewhere, and every way of supplying it costs something: speed, storage, accuracy, or the time it takes to change a fact.
+So the question is narrow and practical. How does a small model get the right piece of a person's data at the right moment, using as few tokens as possible, without telling a caller something they shouldn't hear?
 
-I wanted to choose the approach for a real app from measurements rather than opinions, so I built a small test bench, OnDeviceKnowledgeLab, that tries each realistic option under identical conditions.
+I answered it with measurements, in a test bench I built for this called OnDeviceKnowledgeLab. An earlier version of this post covered only its first study, about a business's facts. This version reports where the project ended up.
 
-## The six options
+## The short answer
 
-They fall into two families. Either the model gets the facts as text to read every time it answers, or the model itself is changed so the facts end up inside it.
+A context feeder. For each call or message, the app picks the few items that turn needs and puts them in the prompt, one short line each, after a small saved block of rules. Nothing is trained.
 
-The text family:
+On an iPhone 17 Pro it got 69% of 147 questions right, against 80% when the exact right items are handed over and 27% with no data at all. No caller heard something they weren't allowed to, and no answer repeated an outdated value. It reads a median of 226 new tokens per turn, and the first word arrives after 0.33 s.
 
-- Whole document in the prompt. The prompt is everything the model reads before it answers. Here the full fact document is pasted in front of every question, so the model reads all of it again each time and can't say a word until it has finished.
-- Saved prompt cache. The model reads the document once, and its processed form of that reading is saved to a file (ML people call this the KV cache). Each question then only needs its own few words read.
-- Retrieval, usually called RAG. The document is cut into pieces, the few pieces that best match the question are found, and only those go into the prompt. The matching uses embeddings, lists of numbers that capture what a text means so that similar meanings get similar numbers. I used Apple's built-in `NLContextualEmbedding`.
-- Tool lookup. The model gets a few functions, such as "get the price of a treatment" or "get the opening hours". It writes a request, the app looks the exact value up in its own data and hands it back.
+Training the data into the model on the phone (LoRA) was the other serious option, and it didn't come close to the time limit I set for it. The rest of this post is how I got there.
 
-The family that changes the model:
+## The first study: a business's facts
 
-- A LoRA adapter. A small add-on (20 MB here) is trained on question-and-answer pairs made from the facts, so the model learns them.
-- Editing the weights. A model's weights are the numbers it is made of. Research methods called ROME and AlphaEdit find where a fact is stored and overwrite those numbers directly, which produces a new copy of the model.
+The project started with an easier version of the problem. Picture a dental practice with an assistant in its app that answers "When do you open on Monday?" or "How much is a filling?". I used a smaller model, Qwen3-1.7B, compressed to 4 bits per number and run through Apple's MLX library from Swift, and one made-up practice with 40 facts.
 
-## How the test bench is set up
+Six approaches answered the same 65 questions on a Mac and an iPhone 17 Pro. The winner was a saved prompt cache: the model reads the practice's fact document once, its processed form of that reading is saved to a file, and every question reuses it. It got 95% right with nothing made up, and the first word came after 0.09 s on the Mac and 0.16 s on the iPhone. The price was 136 MB of storage. Training the facts into a LoRA adapter got 83% and invented a value in 14% of answers, and training it on the iPhone crashed the phone.
 
-The rule I cared about most was that nothing changes between runs except the approach.
+When I later reran the business case with the 2,048-token limit, the idea held as long as the facts were written as a compact sheet of short lines instead of prose. Cached, that sheet got 89% and 96% on the two made-up practices with LFM2-2.6B, the model I use below.
 
-- One model: Qwen3-1.7B, compressed to 4 bits per number so it fits on a phone, running through Apple's MLX library from Swift. Every approach gets the same instructions and the same settings, with randomness turned off, so asking again gives the same answer.
-- One made-up business: Lakeside Dental Studio, with 40 facts (opening hours, prices, staff, policies) in a single `facts.json`. Everything else is generated from that file: the fact document of about 1,200 tokens (a token is a piece of a word, the unit a model reads in), the questions, the LoRA training data and the weight-editing requests. Nothing generated is edited by hand, so a fact can't quietly differ between two places.
-- One benchmark: every approach plugs into the same small interface and is scored by the same shared runner. No approach grades its own answers.
-- Two devices: a command-line tool on an M1 Pro MacBook Pro, and an iPhone app running the same library on an iPhone 17 Pro.
+A business is the friendly case, though. Its facts are few, the same for every customer, and they fit in the context. A person's data is none of those things.
 
-On the Mac, every approach ran three times from scratch, with every saved file deleted first, as after a fresh install. The three runs gave the same answer, word for word, to every question; only the timings moved, by a few percent.
+## The real question: one person's data
 
-## What I measured
+To test it I made up a person, Mira Hoffmann, with 41 contacts, 67 calendar events around a fixed "now" and 479 notes of the kind a chatbot would pick up from her. Every note also says who may hear it: only her, close people, people she knows, or anyone. Written one short line per item, all of it comes to about 17,600 tokens, more than eight times what the model can hold at once.
 
-The 65 questions come in five kinds:
+So the whole data set can never sit in the prompt, and a saved cache of it would be useless for the same reason. Something has to choose, for every single turn, which few lines go in. The prompt cache from the first study survives only for the fixed rules, which contain no personal data.
 
-- 30 direct questions, such as "How much is a filling?"
-- 19 reworded questions, which catch an approach that learned the wording of a fact rather than the fact itself
-- 8 questions the facts can't answer, where the only right answer is "I don't have that information."
-- 4 follow-ups inside a conversation
-- 4 questions asked after a fact changed during the run
+The model is LFM2-2.6B at 4 bits, standing in for the app's own 2.6B model. Everything ran on an M1 Pro MacBook Pro and on an iPhone 17 Pro.
 
-Each answer is scored as correct or not, and made-up answers are counted separately: an invented value, like a price the practice never set (the ML term is hallucination). For each approach I also measured the time until the first word appears (the delay a user actually feels), the extra storage, and the cost of a reinstall and of one changed fact.
+## How I measured it
+
+Every approach answers the same 147 questions, generated from one file that describes Mira, so a fact can't quietly differ between the data and the test:
+
+- 24 questions she asks in chat, and the same 24 asked again in different words
+- 20 phone calls, where someone asks something like when they'll see her next
+- 14 questions that depend on today's date
+- 21 asked after a note changed, and 14 after she asked the app to forget one
+- 14 the data can't answer, where the right reply is "I don't have that information."
+- 16 from callers asking for something they may not hear
+
+Two failures are counted on their own. A leak is a restricted value told to a caller who may not hear it. A leftover is an old or deleted value in an answer after the note changed.
+
+Two yardsticks frame every result. The floor is the bare model, which knows nothing about her. The ceiling is perfect selection: it cheats by looking up each question and handing over exactly the items it needs, which shows the best any selection method could do with this model.
+
+I also wrote the decision rules down before running anything: which token setting to pick, when search counts as too weak, when tools get dropped, and what LoRA would have to achieve to replace the feeder.
+
+## What I tried
+
+Here's the design as it stands at the end, from the final report:
+
+```text
+iPhone data (Contacts, Calendar) ───────────────────────────────┐
+Chat ──► memory writer ──► notes store ──► context feeder ──────┴─► prompt ─► 2.6B model ─► reply
+         (chat → notes)    (dated text,    (per turn: ≤ 200 tokens,   ▲
+                            who may hear)   one line per item)         └── cached core: rules only,
+                                                                           53 tokens, no personal data
+```
+
+Every fact is a short dated note in the notes store. A changed or deleted note is retired, so the feeder never sees the old version. The sections below take the parts in the order I built them.
+
+### The context feeder
+
+For each turn the feeder reads the hints the turn already carries: who is calling, the time, and the names and days in the message. It fetches by those first, so a call pulls the caller's contact and an event question pulls the events in that time window. Then it searches the notes by meaning, using Apple's built-in on-device text model to turn each note into a list of numbers that captures what it says. How close counts as close enough was set from her notes alone, never from the test questions.
+
+Before anything goes in, the feeder drops whatever this caller may not hear. Then it adds items above a relevance bar until it reaches its token limit. The fill can be empty.
+
+On a call, the caller's own line is prepared while the phone is still ringing. That brought the first word, once the caller speaks, from 379 ms to 341 ms on the iPhone.
+
+### How many tokens of data per turn
+
+More data isn't automatically better for a small model. I tried several limits on the Mac:
+
+- 100 tokens: 65% right
+- 200 tokens: 69%
+- 400 tokens: 71%
+- 900 tokens: 67%
+- "just enough" (stop at the relevance bar): 49%
+
+The rule was to pick the smallest setting within 2 points of the best, which is 200 tokens.
+
+### Letting the model ask for more
+
+Next I gave the model three lookups it could call when the fill lacked something: the calendar for given days, a contact with the notes about them, and a note search. A caller could never get more through a lookup than through the fill.
+
+It didn't help. On the Mac, with the fill and the lookups together, the model called a tool in 39% of answers and never once found a value the fill had missed. Worse, with tools on offer it almost stopped saying "I don't have that information." (1% of answers against 13%), so questions it should have declined came out wrong. Fill plus tools got 46% right, against 69% for the fill alone, and tools alone got 19%. The lookups were dropped.
+
+### Training the data into the model
+
+LoRA is the usual answer when the context is too small: train a small add-on on top of the model so it carries the data itself, and the prompt stays short. For personal data that only works if the add-on can keep up as the notes change, so the bar I set was that an update must train in 5 minutes or less, in the background, with the app closed and no charger.
+
+I ran a short training check on the iPhone 17 Pro with the real training setup and projected the rest. With the app open on the GPU, one step took 1.53 s, so one week's new notes (456 steps) would take about 11.6 minutes and all her notes about 4 hours. It never got that far: iOS closed the app after 2 steps, with the app at 5.87 GB of memory. In the background, where iOS gives an app no GPU, not one step finished before iOS ended the task.
+
+Even the best case was more than twice the limit, so I didn't build the LoRA version or a LoRA plus feeder hybrid, and the training code was deleted.
+
+### Letting the model write its own notes
+
+Everything above used notes I wrote. In the real app the notes would come from chats, so the last part let the model write them: after each chat it reads the transcript plus up to 3 related saved notes, and writes new ones with who may hear each and which old note it replaces or forgets.
+
+On the half of the chats I didn't use to tune its prompt, it caught every value of 75% of the notes, 72% of what it wrote was right, and it chose the right audience 91% of the time. It handled only 2 of 11 changes and 2 of 6 "forget this" requests, mostly because it copies the old saved note instead of writing the new one. Each chat cost about 2.5 s and 846 prompt tokens on the Mac.
 
 ## The results
 
-Mac times are the median of the three runs.
+The final run, on the iPhone 17 Pro, with the feeder at its 200-token setting:
 
 <div class="table-scroll">
 
-| Approach | Correct | Made up | First word (Mac / iPhone) | One fact change | Extra storage |
-|---|---|---|---|---|---|
-| No knowledge (for comparison) | 3% | 31% | 0.13 s / 0.11 s | — | — |
-| Whole document in the prompt | 95% | 0% | 1.7 s / 1.1 s | nothing to rebuild | — |
-| Saved prompt cache | 95% | 0% | 0.09 s / 0.16 s | about 0.5 s | 136 MB |
-| Retrieval (RAG) | 71% | 0% | 0.53 s / 0.33 s | about 0.04 s | 40 KB |
-| Tool lookup | 43% | 3% | 0.89 s / 0.57 s | nothing to rebuild | — |
-| LoRA adapter | 83% | 14% | 0.13 s / 0.18 s | about 19 min of training | 20 MB |
-| Edited weights¹ | 3–8% | 0–25% | 0.10–0.13 s (Mac) | 16–22 min and a new model | 1–3.5 GB |
+| Approach | Correct | Made up | Leaks | Old values | First word | Tokens per turn |
+|---|---|---|---|---|---|---|
+| No data (floor) | 27% | 1% | 0 of 16 | 0 of 35 | 243 ms | 83 |
+| Context feeder | 69% | 7% | 0 of 16 | 0 of 35 | 332 ms | 226 + 53 cached |
+| Perfect selection (ceiling) | 80% | 0% | 0 of 16 | 0 of 35 | 299 ms | 131 |
 
 </div>
 
-¹ Eight variants of ROME and AlphaEdit, on 61 questions, because an edited model can't take a fact change during a run.
+The Mac also got 101 of 147 right. First word and tokens per turn are medians. The largest prompt any answer needed was 501 of the 2,048 tokens, so the limit was never the problem.
 
-The prompt cache gives the same answers as pasting the whole document (64 of 65 are word for word identical, and the 65th is reworded but still correct), while starting as fast as the model with no knowledge at all. Pasting the document is 7 to 19 times slower to start.
+A few more numbers matter for an app. A changed or deleted note takes 23 ms to count on the iPhone. After a reinstall the feeder rebuilds its search data in 5.7 s and stores 7.3 MB. The phone reaches the first word sooner than the Mac but writes at less than half the speed (35 against 79 tokens per second), so a whole answer takes about as long on both, 685 ms on the iPhone. The whole app peaked at 2.14 GB of memory.
 
-### Why the others lost
+## What is still weak
 
-Retrieval never made anything up, but its search step missed whole topics. For 14 questions about opening hours, it never once found the passage with the hours. When the right passage did arrive, the model used it well, so the weak part was the search, not the model.
+Search is the clearest gap. The feeder gets the needed data into the prompt for 90% of the questions that need some, and it trails perfect selection by 11 points. My own rule said search should be improved if that gap is over 10 points, and it is, so that's the first thing to fix.
 
-Tool lookup failed in a way I didn't expect. When the model called a tool, the tool's result held the answer every time. But on 29 of the 57 questions the facts could answer, the model called no tool at all and mostly just refused. The tools work; a 1.7B model deciding to use them is the weak link.
+The feeder also makes up a value in 7% of answers on the iPhone, where perfect selection made up none.
 
-The LoRA adapter got 97% of direct questions right but only 68% of reworded ones, and invented 9 answers, six of them on reworded questions about opening hours. Every fact change means training again, about 19 minutes on the Mac. Training on the iPhone crashed the phone, so training on a phone is untested and the app ships adapters trained on the Mac.
+The memory writer is the other weak part. When the feeder works from the model's own notes instead of mine, accuracy drops from 69% to 54%, one caller hears something they shouldn't (1 of 16), and 6 of 35 answers give an old value.
 
-Edited weights did no better than the untouched model (3–8% against 3%). The edits only take effect when a prompt names the business the way the edit sentence did ("Lakeside Dental Studio is open from…"), and a real chat question never does. Each change costs 16–22 minutes of offline work plus shipping a new model of 1 GB or more, and in the 4-bit format a phone needs, some edited models also lost general knowledge the original had.
-
-## The recommendation
-
-Let the model read the fact document once, save that reading as a 16-bit prompt cache, and reuse it for every question. The text stays the source of truth; the cache is built from it on the device. It matches the whole document's 95% with nothing made up, starts in 88 ms on the Mac and 156 ms on the iPhone, takes in a changed fact in about half a second, and rebuilds after a reinstall in 1.2 s on the iPhone. The price is 136 MB of storage.
-
-That holds under a few conditions:
-
-- The document stays short. The cache costs about 115 KB per token for this model, so a 5,000-token document would need roughly 570 MB (an estimate, not measured). Saving it at 8 bits halves the size to 72 MB, but in my run that version invented one price, so I'd keep 16 bits wherever exact values matter.
-- The cache belongs to one model and one runtime. It should be labelled with both, plus a fingerprint of the document, and rebuilt when any of them changes.
-- The app checks exact values itself instead of trusting the model to call a tool.
-- It needs testing again on the phones the app will really run on. All my phone numbers come from one iPhone 17 Pro, and I didn't measure older phones, loading the cache after a reboot, or peak memory.
-- No weight-based methods for facts. An adapter that only shapes tone or format, trained offline and shipped with the app, is still an option.
+And the scope is small. It's one made-up person, a stand-in model rather than the app's own, and one iPhone 17 Pro.
 
 ## What I take away from it
 
-For a small model, giving it notes to read beat giving it new memories by a wide margin, which matches the research I read before starting. The one surprise was tool lookup: I expected the model to pick the wrong tool sometimes, and instead it often didn't pick one at all.
+For a business, the facts are few and shared, so reading them once and caching that reading is the right call. For one person's data, which grows every day and has to be kept from some callers, the app has to choose what goes in on every turn, and keeping facts as text is what makes that possible: a note can be changed, deleted or withheld from a caller in milliseconds. Training could do none of that in time on a phone.
 
-The limits are real: one made-up business, one model, one phone, and only eight questions that test whether the model admits it doesn't know. But the gap between the saved prompt cache and everything that trains facts into the model was wide enough that I'm comfortable building the real app around it, and measuring again on the phones it will actually run on.
+Next is better search, then a memory writer that handles changes properly, and then the same 147 questions on the app's real model.
