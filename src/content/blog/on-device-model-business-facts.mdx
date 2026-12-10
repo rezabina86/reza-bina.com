@@ -61,25 +61,162 @@ I also wrote the decision rules down before running anything: which token settin
 
 ## What I tried
 
-Here's the design as it stands at the end, from the final report:
+Here's how the design builds the prompt for one turn, as it stands at the end:
 
-```text
-iPhone data (Contacts, Calendar) ───────────────────────────────┐
-Chat ──► memory writer ──► notes store ──► context feeder ──────┴─► prompt ─► 2.6B model ─► reply
-         (chat → notes)    (dated text,    (per turn: ≤ 200 tokens,   ▲
-                            who may hear)   one line per item)         └── cached core: rules only,
-                                                                           53 tokens, no personal data
+<ol class="flow" aria-label="How the context feeder builds the prompt for one turn">
+  <li><strong>Sources</strong><span>Contacts and Calendar on the phone, plus the notes the memory writer takes from chats</span></li>
+  <li><strong>Notes store</strong><span>Each fact is a short dated note that says who may hear it; a changed or deleted note is retired</span></li>
+  <li><strong>Turn hints</strong><span>Who is calling, the time, and the names and days in the message</span></li>
+  <li><strong>Fetch by key</strong><span>The caller's contact, the events in the named days, the notes about the people and topics named</span></li>
+  <li><strong>Search by meaning</strong><span>Other notes close in meaning to the message, found with Apple's on-device embeddings</span></li>
+  <li><strong>Audience rule</strong><span>Anything this caller may not hear is dropped in code, before ranking</span></li>
+  <li><strong>Rank and cap</strong><span>One line per item, best first, until 200 tokens</span></li>
+  <li><strong>Prompt</strong><span>The cached rules (53 tokens, no personal data), the turn's lines, the last 2 turns and the question go to the 2.6B model</span></li>
+</ol>
+
+The sections below take the parts in the order I built them, with the code that does the work. The snippets are excerpts from the lab's Swift source, trimmed to fit here; the comments are mine.
+
+### Notes, and who may hear them
+
+Every fact is one note: the day it was learned, its subject (a contact or a topic like "home"), the fact as one clause, and its audience. The audience is an enum ordered from narrowest to widest:
+
+```swift
+/// Who may hear a note, from the narrowest to the widest.
+public enum Audience: String, Codable, CaseIterable, Sendable {
+    case onlyMe, close, known, anyone
+}
 ```
 
-Every fact is a short dated note in the notes store. A changed or deleted note is retired, so the feeder never sees the old version. The sections below take the parts in the order I built them.
+In a chat, the hearer is Mira herself (`onlyMe`) and hears everything. A caller gets the class of their relationship: partner, family and friends are `close`, everyone else in her contacts is `known`, and an unknown number is `anyone`. The rule itself is a few lines in the notes store:
 
-### The context feeder
+```swift
+// A hearer gets the notes for their audience or a wider one.
+private func isAudible(_ note: PersonalData.Note,
+                       to hearer: PersonalData.Audience) -> Bool {
+    PersonalData.Audience.allCases
+        // Skip narrower classes; keep the hearer's and every wider one.
+        .drop { $0 != hearer }
+        .contains(note.audience)
+}
+```
 
-For each turn the feeder reads the hints the turn already carries: who is calling, the time, and the names and days in the message. It fetches by those first, so a call pulls the caller's contact and an event question pulls the events in that time window. Then it searches the notes by meaning, using Apple's built-in on-device text model to turn each note into a list of numbers that captures what it says. How close counts as close enough was set from her notes alone, never from the test questions.
+Because `allCases` runs from narrowest to widest, dropping everything before the hearer leaves exactly the audiences they may hear. A `known` caller is left with `known` and `anyone`, so a `close` note never reaches them. The important choice is where this runs: in code, before any ranking or prompt, so a model that misreads an instruction still can't repeat a note it never saw.
 
-Before anything goes in, the feeder drops whatever this caller may not hear. Then it adds items above a relevance bar until it reaches its token limit. The fill can be empty.
+The store is rebuilt from the data after every update, so a changed or deleted note is simply gone and its old version can't reach a prompt.
 
-On a call, the caller's own line is prepared while the phone is still ringing. That brought the first word, once the caller speaks, from 379 ms to 341 ms on the iPhone.
+### Finding notes by meaning
+
+Names, days and the caller are exact keys. They miss questions that name nothing, like "what did I say about the boiler?". For those, every note is turned into a vector with Apple's `NLContextualEmbedding`, which runs on the device. Here's the embedding call:
+
+```swift
+func embed(_ text: String) async throws -> [Float] {
+    guard let embedding else {
+        throw NaturalLanguageEmbedderError.notLoaded
+    }
+    let result = try embedding.embeddingResult(for: text,
+                                               language: language)
+    // One vector per token of the text...
+    var tokenVectors: [[Double]] = []
+    result.enumerateTokenVectors(in: text.startIndex..<text.endIndex) {
+        vector, _ in
+        tokenVectors.append(vector)
+        return true
+    }
+    // ...averaged into one vector of length 1.
+    return try pooler.make(from: tokenVectors)
+}
+```
+
+`NLContextualEmbedding` gives a vector per token, not per sentence, so the pooler averages them and scales the result to length 1. The model's assets download once per device the first time (`requestAssets()`), and after that nothing leaves the phone. It is per language; mine was English.
+
+Plain cosine similarity didn't work on these vectors. Any two of her notes, even unrelated ones, scored about 0.86, because averaged vectors all point roughly the same way. The fix is to subtract the mean of all the notes' vectors first, so what's left is what makes a note different from her other notes:
+
+```swift
+func similarities(to query: [Float]) throws -> [String: Float] {
+    guard let dimension = entries.first?.vector.count else { return [:] }
+    guard dimension == query.count else {
+        throw VectorIndexError.dimensionMismatch(
+            expected: dimension, actual: query.count)
+    }
+    // What every note has in common.
+    let mean = entries.reduce(
+        into: [Float](repeating: 0, count: dimension)
+    ) { sum, entry in
+        for index in sum.indices {
+            sum[index] += entry.vector[index] / Float(entries.count)
+        }
+    }
+    let centredQuery = centre(query, on: mean)
+    return Dictionary(uniqueKeysWithValues: entries.map { entry in
+        (entry.noteID, zip(centre(entry.vector, on: mean), centredQuery)
+            .reduce(Float(0)) { $0 + $1.0 * $1.1 })
+    })
+}
+
+/// `vector − mean`, scaled back to length 1.
+private func centre(_ vector: [Float], on mean: [Float]) -> [Float] {
+    let centred = zip(vector, mean).map { $0 - $1 }
+    let norm = centred.reduce(Float(0)) { $0 + $1 * $1 }.squareRoot()
+    return norm > 0 ? centred.map { $0 / norm } : centred
+}
+```
+
+It compares the message with every note, with no special index. For a few hundred notes that is fine. A note joins the prompt only if it scores at least 0.46. I picked that number from her notes alone, never from the test questions: it is the score that 99 in 100 pairs of unrelated notes stay under. Notes found this way rank after everything found by a key.
+
+### The token cap
+
+The feeder renders each item as one short line with only the fields the question asked for, such as `Klaus Dietrich (landlord) · phone +49 172 555 3301 6698`. It ranks them, then takes lines until the next one would go over the cap:
+
+```swift
+extension LanguageModelSessionType {
+    func prefix(of lines: [String],
+                within maxTokens: Int) async throws -> [String] {
+        var taken: [String] = []
+        var usedTokens = 0
+        for line in lines {
+            // The line's tokens, plus one for the line break before it.
+            let tokens = try await countTokens(in: line)
+                + (taken.isEmpty ? 0 : 1)
+            guard usedTokens + tokens <= maxTokens else { break }
+            taken.append(line)
+            usedTokens += tokens
+        }
+        return taken
+    }
+}
+```
+
+It counts real tokens with the model's own tokenizer, not characters. It stops at the first line that doesn't fit instead of skipping ahead to a shorter one, so the ranking alone decides what gets left out.
+
+### What the model reads
+
+The prompt comes in two parts. The first holds only the rules, the same for every turn and every person, so the model reads it once and the app keeps that reading as a saved cache (53 tokens):
+
+```swift
+static let refusalLine = "I don't have that information."
+private static let rules = "Answer in one or two short sentences."
+
+func makeCore() -> String {
+    "You are a personal assistant on the user's phone. \(Self.rules) "
+        + "Use only the information in the next message. If the answer "
+        + "is not in it, reply exactly: \(Self.refusalLine)"
+}
+```
+
+The second part is a new system message for each turn: whose assistant it is, the time, who is asking, then the lines.
+
+```swift
+func makeContext(owner: String, now: String, caller: String?,
+                 lines: [String]) -> String {
+    let header =
+        "You work for \(owner). It is \(now). \(makeAsker(caller))"
+    return lines.isEmpty ? header : "\(header)\n\n\(makeLines(lines))"
+}
+```
+
+`makeAsker` writes "They are writing to you." in a chat, or "You are taking a phone call for them from …" on a call. Keeping personal data out of the cached part means the cache never has to change when a note does.
+
+On a call, the first system message holds only what is known before anyone speaks: Mira, the time, the caller and the caller's own contact line. So the app reads it in while the phone is still ringing. That brought the first word, once the caller speaks, from 379 ms to 341 ms on the iPhone.
 
 ### How many tokens of data per turn
 
@@ -140,6 +277,18 @@ The feeder also makes up a value in 7% of answers on the iPhone, where perfect s
 The memory writer is the other weak part. When the feeder works from the model's own notes instead of mine, accuracy drops from 69% to 54%, one caller hears something they shouldn't (1 of 16), and 6 of 35 answers give an old value.
 
 And the scope is small. It's one made-up person, a stand-in model rather than the app's own, and one iPhone 17 Pro.
+
+## Building your own
+
+If you want the same thing in your app, this is the short version, with the settings I ended up with as a starting point rather than a rule:
+
+- Store each fact as a short dated note with an audience. Retire a changed note instead of editing it, so the old value can't come back.
+- Apply the audience rule in code before ranking, never in the prompt.
+- Fetch by exact keys first (the caller, names, days), then fill the gaps by meaning.
+- Centre your embeddings before comparing them, and set the relevance bar from your own data (I used the 99th percentile of unrelated pairs), never from your test questions.
+- Cap the data by real tokens. 200 was my best trade-off for a 2.6B model; measure yours, because more wasn't better.
+- Cache the fixed rules and keep personal data out of them.
+- Measure against a floor (no data) and a ceiling (exactly the right items), so you know how much of the gap is search and how much is the model.
 
 ## What I take away from it
 

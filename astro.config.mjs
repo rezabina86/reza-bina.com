@@ -31,7 +31,12 @@ export default defineConfig({
         light: 'github-light-high-contrast',
         dark: 'github-dark-high-contrast',
       },
-      wrap: true,
+      // No wrapping: a wrapped line loses its indentation, which is the
+      // structure of code (and turned an ASCII diagram into noise). A long
+      // line scrolls inside its own block instead, like a wide table; the
+      // page never scrolls sideways. Shiki gives the <pre> tabindex="0", so
+      // it scrolls by keyboard too.
+      wrap: false,
     },
   },
 });
